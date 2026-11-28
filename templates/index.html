@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>EduPredict | Teacher Command Center</title>
+<script src="/static/vendor/tailwindcss.js"></script>
+<script src="/static/vendor/chart.umd.min.js"></script>
+<style>
+ :root{--bg:#EAF0F4;--card:#ffffff;--text:#12263A;--muted:#475569;--border:#e2e8f0;--soft:#f1f5f9;--rec-bg:#ecfdf5;--rec-border:#a7f3d0;--rec-text:#064e3b}
+ html.dark{--bg:#0f172a;--card:#1e293b;--text:#f1f5f9;--muted:#94a3b8;--border:#334155;--soft:#0f172a;--rec-bg:#064e3b;--rec-border:#059669;--rec-text:#ecfdf5}
+ body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--text);transition:background .2s,color .2s}
+ .card{background:var(--card);border:1px solid var(--border)}
+ .muted{color:var(--muted)}
+ .badge-soft{background:var(--soft);color:var(--text);border:1px solid var(--border)}
+ .rec-card{background:var(--rec-bg);border:1px solid var(--rec-border);color:var(--rec-text)}
+ .rec-step{background:var(--card);border:1px solid var(--rec-border);color:var(--text)}
+ html.dark input,html.dark select,html.dark textarea{background:#0f172a;color:#f1f5f9;border-color:#334155}
+ html.dark .border-b,html.dark .border-t,html.dark .border{border-color:#334155}
+ h1,h2,h3,.num{letter-spacing:-0.02em}
+ :focus-visible{outline:2px solid #2F6FDE;outline-offset:2px}
+ th.sortable{cursor:pointer;user-select:none}
+ th.sortable:hover{color:#0E8F7E}
+</style>
+</head>
+<body>
+<main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+<!-- Header -->
+<header class="flex flex-wrap items-center justify-between gap-4">
+ <div>
+  <div class="flex flex-wrap items-center gap-2">
+   <span class="text-xs font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full bg-[#0E8F7E]/15 text-[#0E8F7E]">EduPredict Pro</span>
+   {% if active_snap %}<span class="text-xs font-semibold px-2.5 py-1 rounded-full badge-soft">Active Cohort: {{ active_snap.name }}</span>{% endif %}
+   <span class="text-xs font-semibold px-2.5 py-1 rounded-full badge-soft">Model: {{ best }} ({{ metrics.accuracy }}% acc · {{ metrics.f1 }}% F1)</span>
+  </div>
+  <h1 class="text-3xl sm:text-4xl font-bold mt-2">Teacher Command Center</h1>
+  <p class="muted text-sm mt-1">{{ students|length }} students · {{ metrics.batches }} batches · Brier calibration {{ metrics.brier }}</p>
+ </div>
+ <div class="flex flex-wrap items-center gap-2">
+  <button id="themeBtn" type="button" class="rounded-lg px-3 py-2 text-sm font-semibold card hover:opacity-85">Dark mode</button>
+  <a href="/download" class="rounded-lg px-3 py-2 text-sm font-semibold card hover:opacity-85">Export Excel</a>
+  <a href="/logins" class="rounded-lg px-3 py-2 text-sm font-semibold card hover:opacity-85">Student logins</a>
+  <a href="/logout" class="rounded-lg bg-[#12263A] text-white px-4 py-2 text-sm font-semibold hover:opacity-90">Log out</a>
+ </div>
+</header>
+
+{% if error %}<div class="rounded-xl bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm">{{ error }}</div>{% endif %}
+{% if msg %}<div class="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 text-sm">{{ msg }}</div>{% endif %}
+
+<!-- Navigation Tabs -->
+<nav class="flex flex-wrap gap-2 border-b pb-3">
+ <button data-tab="overview" class="tab-btn rounded-lg px-4 py-2 text-sm font-semibold bg-[#12263A] text-white">Overview &amp; Roster</button>
+ <button data-tab="simulator" class="tab-btn rounded-lg px-4 py-2 text-sm font-semibold card">What-If &amp; Recovery Path</button>
+ <button data-tab="alerts" class="tab-btn rounded-lg px-4 py-2 text-sm font-semibold card">
+  Early Warning &amp; Interventions
+  {% set total_alerts = alerts|sum(attribute='count') %}
+  {% if total_alerts %}<span class="ml-1.5 inline-block px-1.5 py-0.5 text-xs rounded-full bg-red-600 text-white">{{ total_alerts }}</span>{% endif %}
+ </button>
+ <button data-tab="studio" class="tab-btn rounded-lg px-4 py-2 text-sm font-semibold card">Cohorts &amp; Model Studio</button>
+</nav>
+
+<!-- TAB 1: OVERVIEW & ROSTER -->
+<div id="tab-overview" class="tab-panel space-y-6">
+ {% if drift %}
+ <div class="card rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+  <div>
+   <p class="text-sm font-semibold">Longitudinal Progress vs. "{{ drift.prev_name }}"</p>
+   <p class="text-xs muted">Tracks students across uploaded term snapshots.</p>
+  </div>
+  <div class="flex flex-wrap gap-4 text-sm">
+   <span class="font-semibold text-emerald-600">&uarr; {{ drift.improved }} Improved</span>
+   <span class="font-semibold text-red-600">&darr; {{ drift.declined }} Declined</span>
+   <span class="font-semibold">Avg risk change: {{ '+' if drift.avg_delta > 0 else '' }}{{ drift.avg_delta }}%</span>
+  </div>
+ </div>
+ {% endif %}
+
+ <section id="cards" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"></section>
+
+ <section class="grid gap-6 lg:grid-cols-5">
+  <div class="lg:col-span-3 card rounded-xl p-5">
+   <h2 class="text-lg font-semibold mb-1">Cohort Clustering Map (PCA)</h2>
+   <p class="text-xs muted mb-3">Students positioned by multivariate academic and behavioural similarity.</p>
+   <div class="h-72"><canvas id="scatter"></canvas></div>
+  </div>
+  <div class="lg:col-span-2 card rounded-xl p-5">
+   <h2 class="text-lg font-semibold mb-1">Top Risk Drivers</h2>
+   <p class="text-xs muted mb-3">Global feature importance from {{ best }}.</p>
+   <div class="h-72"><canvas id="imp"></canvas></div>
+  </div>
+ </section>
+
+ <section class="card rounded-xl p-5">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+   <div>
+    <h2 class="text-lg font-semibold">Student Roster</h2>
+    <p class="text-xs muted">Click a column header to sort, a batch card to filter, or a Student ID for full diagnostics.</p>
+   </div>
+   <div class="flex flex-wrap gap-2">
+    <select id="flt" class="border rounded-lg px-3 py-2 text-sm"><option value="">All batches</option></select>
+    <select id="rflt" class="border rounded-lg px-3 py-2 text-sm">
+     <option value="">All risk levels</option>
+     <option value="High">High risk</option>
+     <option value="Medium">Medium risk</option>
+     <option value="Low">Low risk</option>
+     <option value="__REVIEW__">Needs review ({{ review_count }})</option>
+    </select>
+    <select id="pageSize" class="border rounded-lg px-2.5 py-2 text-sm">
+     <option value="25" selected>25 / page</option>
+     <option value="50">50 / page</option>
+     <option value="100">100 / page</option>
+     <option value="99999">Show all</option>
+    </select>
+    <input id="q" placeholder="Search ID..." class="border rounded-lg px-3 py-2 text-sm">
+   </div>
+  </div>
+  <div class="overflow-x-auto">
+   <table class="w-full text-left text-sm">
+    <thead id="head"></thead>
+    <tbody id="rows"></tbody>
+   </table>
+  </div>
+  <div class="flex flex-wrap items-center justify-between gap-3 mt-4 text-xs">
+   <p id="more" class="muted"></p>
+   <div class="flex items-center gap-2">
+    <button id="prevPage" type="button" class="rounded border px-3 py-1 font-semibold card disabled:opacity-40">Prev</button>
+    <span id="pageInfo" class="font-semibold"></span>
+    <button id="nextPage" type="button" class="rounded border px-3 py-1 font-semibold card disabled:opacity-40">Next</button>
+   </div>
+  </div>
+ </section>
+</div>
+
+<!-- TAB 2: WHAT-IF & RECOVERY PATH -->
+<div id="tab-simulator" class="tab-panel hidden space-y-6">
+ <section class="card rounded-xl p-5">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+   <div>
+    <h2 class="text-lg font-semibold">Interactive What-If &amp; Counterfactual Recovery Simulator</h2>
+    <p class="text-sm muted">Drag sliders to inspect live risk, SHAP attributions, and the minimal recovery path to reach your target risk.</p>
+   </div>
+   <div class="flex flex-wrap items-center gap-3 text-sm">
+    <label class="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+     <input id="liveAuto" type="checkbox" checked class="accent-[#0E8F7E]"> Live auto-update
+    </label>
+    <label class="font-semibold">Target risk &le;
+     <input id="targetRisk" type="number" min="5" max="90" value="{{ thresholds.low_max|int }}" class="w-16 border rounded-lg px-2 py-1 ml-1"> %
+    </label>
+    <button id="go" type="button" class="rounded-lg bg-[#0E8F7E] text-white px-4 py-2 font-semibold hover:bg-[#0b7a6b]">Analyze &amp; Find Path</button>
+   </div>
+  </div>
+
+  <div class="grid gap-6 lg:grid-cols-12">
+   <div id="fields" class="lg:col-span-5 grid sm:grid-cols-2 gap-3 content-start"></div>
+
+   <div class="lg:col-span-7 space-y-4">
+    <div id="result" class="rounded-xl border p-4">
+     <p class="text-sm muted">Adjust sliders or click <b>Simulate</b> on any student in the roster.</p>
+    </div>
+
+    <div id="recoveryBox" class="hidden rounded-xl rec-card p-4 space-y-2.5">
+     <div class="flex flex-wrap items-center justify-between gap-2">
+      <h3 class="font-semibold">3-Strategy Recovery Paths (Counterfactuals)</h3>
+      <button id="applyRecoveryBtn" type="button" class="rounded-lg bg-[#0E8F7E] text-white px-3 py-1.5 text-xs font-semibold hover:bg-[#0b7a6b]">Apply path to sliders</button>
+     </div>
+     <div id="strategyTabs" class="flex flex-wrap gap-1.5"></div>
+     <p id="recoverySummary" class="text-sm"></p>
+     <div id="recoverySteps" class="grid sm:grid-cols-2 gap-2"></div>
+    </div>
+
+    <div id="whybox" class="hidden rounded-xl border p-4">
+     <h3 class="font-semibold text-sm mb-2">SHAP Risk Attribution (Red = pushes fail risk up, Green = pulls down)</h3>
+     <div class="h-60"><canvas id="why"></canvas></div>
+     <p id="whytxt" class="text-xs mt-2 font-semibold"></p>
+    </div>
+   </div>
+  </div>
+ </section>
+
+ <!-- Class-Wide Policy Simulator -->
+ <section class="card rounded-xl p-5 space-y-4">
+  <div>
+   <h2 class="text-lg font-semibold">Class-Wide Policy Simulator (Cohort What-If)</h2>
+   <p class="text-sm muted">Simulate an institution-wide or targeted intervention (e.g. +10% attendance for students below 75%) and measure impact before rollout.</p>
+  </div>
+  <div class="grid sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-sm items-end">
+   <label class="text-xs font-semibold">Target Batch
+    <select id="polBatch" class="mt-1 w-full border rounded-lg px-2.5 py-2 text-sm">
+     <option value="">All batches</option>
+     {% for b in order %}<option value="{{ b }}">{{ b }}</option>{% endfor %}
+    </select>
+   </label>
+   <label class="text-xs font-semibold">Condition (optional)
+    <select id="polCondFeat" class="mt-1 w-full border rounded-lg px-2.5 py-2 text-sm">
+     <option value="">No condition</option>
+     {% for f in features %}<option value="{{ f }}">{{ f|replace('_',' ')|capitalize }}</option>{% endfor %}
+    </select>
+   </label>
+   <div class="grid grid-cols-2 gap-1.5">
+    <label class="text-xs font-semibold">Op
+     <select id="polCondOp" class="mt-1 w-full border rounded-lg px-2 py-2 text-sm">
+      <option value="<">&lt;</option><option value="<=">&le;</option><option value=">">&gt;</option><option value=">=">&ge;</option>
+     </select>
+    </label>
+    <label class="text-xs font-semibold">Value
+     <input id="polCondVal" type="number" step="any" placeholder="75" class="mt-1 w-full border rounded-lg px-2 py-2 text-sm">
+    </label>
+   </div>
+   <label class="text-xs font-semibold">Policy Lever
+    <select id="polFeat" class="mt-1 w-full border rounded-lg px-2.5 py-2 text-sm">
+     {% for f in fields %}<option value="{{ f.key }}" {{ 'selected' if f.key == 'attendance' else '' }}>{{ f.label }}</option>{% endfor %}
+    </select>
+   </label>
+   <label class="text-xs font-semibold">Adjustment (&Delta;)
+    <input id="polDelta" type="number" step="any" value="10" class="mt-1 w-full border rounded-lg px-2.5 py-2 text-sm">
+   </label>
+   <button id="runPolicyBtn" type="button" class="rounded-lg bg-[#12263A] text-white px-4 py-2 font-semibold hover:opacity-90">Simulate Policy</button>
+  </div>
+  <div id="policyResult" class="hidden space-y-4 pt-2 border-t"></div>
+ </section>
+</div>
+
+<!-- TAB 3: EARLY WARNING & INTERVENTIONS -->
+<div id="tab-alerts" class="tab-panel hidden space-y-6">
+ <!-- Intervention ROI Scorecard -->
+ <section class="card rounded-xl p-5 space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+   <div>
+    <h2 class="text-lg font-semibold">Intervention ROI &amp; Effectiveness Analytics</h2>
+    <p class="text-xs muted">Compares student fail risk at intervention start against the active cohort snapshot.</p>
+   </div>
+   <div class="flex flex-wrap gap-4 text-sm">
+    <span>Tracked: <b>{{ roi.tracked_count }}</b></span>
+    <span>Avg risk &Delta;: <b class="{{ 'text-emerald-600' if roi.overall_avg_delta < 0 else 'text-red-600' }}">{{ '+' if roi.overall_avg_delta > 0 else '' }}{{ roi.overall_avg_delta }}%</b></span>
+    <span>Success rate: <b class="text-emerald-600">{{ roi.improved_rate }}%</b></span>
+   </div>
+  </div>
+  <div class="grid gap-6 lg:grid-cols-2">
+   <div>
+    <h3 class="text-sm font-semibold mb-2">Impact by Intervention Category</h3>
+    {% if roi.by_category %}
+    <div class="overflow-x-auto">
+     <table class="w-full text-left text-sm">
+      <thead><tr class="border-b muted"><th class="py-1.5">Category</th><th>Cases</th><th>Completed</th><th>Avg Risk &Delta;</th><th>Improved</th></tr></thead>
+      <tbody>
+       {% for c in roi.by_category %}
+       <tr class="border-b"><td class="py-1.5 font-semibold">{{ c.category }}</td><td>{{ c.count }}</td><td>{{ c.completed }}</td><td class="font-semibold {{ 'text-emerald-600' if c.avg_delta < 0 else 'text-red-600' }}">{{ '+' if c.avg_delta > 0 else '' }}{{ c.avg_delta }}%</td><td>{{ c.success_rate }}%</td></tr>
+       {% endfor %}
+      </tbody>
+     </table>
+    </div>
+    {% else %}
+    <p class="text-xs muted">Log interventions and upload follow-up snapshots to measure category ROI.</p>
+    {% endif %}
+   </div>
+   <div>
+    <h3 class="text-sm font-semibold mb-2">Needs Follow-up (No Risk Drop Yet)</h3>
+    {% if roi.needs_followup %}
+    <div class="space-y-1.5 max-h-40 overflow-y-auto">
+     {% for nf in roi.needs_followup %}
+     <div class="flex items-center justify-between text-xs border rounded-lg px-3 py-1.5">
+      <span><a href="/student/{{ nf.student_id|urlencode }}" class="font-semibold text-[#2F6FDE] underline">{{ nf.student_id }}</a> · {{ nf.category }}</span>
+      <span class="font-semibold text-red-600">{{ nf.start_risk }}% &rarr; {{ nf.current_risk }}%</span>
+     </div>
+     {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-xs muted">No open interventions with stalled/rising high risk.</p>
+    {% endif %}
+   </div>
+  </div>
+ </section>
+
+ <div class="grid gap-6 lg:grid-cols-2">
+  <!-- Active Early-Warning Alerts -->
+  <section class="card rounded-xl p-5 space-y-4">
+   <h2 class="text-lg font-semibold">Early-Warning Alert Triggers</h2>
+   <div class="space-y-3">
+    {% for a in alerts %}
+    <div class="rounded-lg border p-3 flex flex-col gap-2">
+     <div class="flex items-center justify-between">
+      <div>
+       <span class="text-xs font-semibold px-2 py-0.5 rounded {{ 'bg-red-100 text-red-800' if a.severity == 'High' else ('bg-amber-100 text-amber-800' if a.severity == 'Medium' else 'bg-blue-100 text-blue-800') }}">{{ a.severity }}</span>
+       <span class="font-semibold ml-1.5">{{ a.name }}</span>
+       <span class="text-xs muted ml-1">({{ a.rule_text }})</span>
+      </div>
+      <span class="num font-bold text-lg">{{ a.count }}</span>
+     </div>
+     {% if a.student_ids %}
+     <div class="flex flex-wrap gap-1.5">
+      {% for sid in a.student_ids[:12] %}
+      <a href="/student/{{ sid|urlencode }}" class="text-xs px-2 py-0.5 rounded badge-soft hover:bg-[#2F6FDE] hover:text-white">{{ sid }}</a>
+      {% endfor %}
+      {% if a.count > 12 %}<span class="text-xs muted">+{{ a.count - 12 }} more</span>{% endif %}
+     </div>
+     {% endif %}
+    </div>
+    {% endfor %}
+   </div>
+
+   <div class="border-t pt-4">
+    <h3 class="font-semibold text-sm mb-2">Manage Alert Rules</h3>
+    <form action="/alerts" method="post" class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+     <input name="name" required placeholder="Rule name" class="col-span-2 sm:col-span-2 border rounded-lg px-2.5 py-1.5 text-sm">
+     <select name="feature" class="border rounded-lg px-2 py-1.5 text-sm">
+      <option value="risk_pct">Risk %</option>
+      {% for f in features %}<option value="{{ f }}">{{ f|replace('_',' ')|capitalize }}</option>{% endfor %}
+     </select>
+     <div class="flex gap-1">
+      <select name="op" class="border rounded-lg px-1.5 py-1.5 text-sm">
+       <option value=">=">&ge;</option><option value=">">&gt;</option><option value="<=">&le;</option><option value="<">&lt;</option>
+      </select>
+      <input name="threshold" type="number" step="any" required placeholder="Val" class="w-full border rounded-lg px-2 py-1.5 text-sm">
+     </div>
+     <button class="rounded-lg bg-[#12263A] text-white px-3 py-1.5 text-sm font-semibold">Add Rule</button>
+    </form>
+    <div class="mt-3 space-y-1.5">
+     {% for r in rules %}
+     <div class="flex items-center justify-between text-xs border-b py-1.5">
+      <span><b>{{ r.name }}</b> — {{ r.feature|replace('_',' ') }} {{ r.op }} {{ r.threshold }} ({{ r.severity }})</span>
+      <div class="flex gap-2">
+       <form action="/alerts/{{ r.id }}/toggle" method="post"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="underline text-[#2F6FDE]">{{ 'Disable' if r.enabled else 'Enable' }}</button></form>
+       <form action="/alerts/{{ r.id }}/delete" method="post"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="underline text-red-600">Delete</button></form>
+      </div>
+     </div>
+     {% endfor %}
+    </div>
+   </div>
+  </section>
+
+  <!-- Intervention Case Management -->
+  <section class="card rounded-xl p-5 space-y-4">
+   <h2 class="text-lg font-semibold">Intervention Case Log</h2>
+   <form action="/interventions" method="post" class="grid sm:grid-cols-2 gap-2.5 border-b pb-4">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="source" value="dashboard">
+    <input name="student_id" required placeholder="Student ID (e.g. S003)" class="border rounded-lg px-3 py-2 text-sm">
+    <select name="category" class="border rounded-lg px-3 py-2 text-sm">
+     <option>Academic Tutoring</option>
+     <option>Attendance Follow-up</option>
+     <option>Parent Outreach</option>
+     <option>Counseling / Habits</option>
+     <option>Other</option>
+    </select>
+    <input name="action_plan" required placeholder="Action plan (e.g. Weekly math lab + attendance check-in)" class="sm:col-span-2 border rounded-lg px-3 py-2 text-sm">
+    <input name="notes" placeholder="Optional notes..." class="border rounded-lg px-3 py-2 text-sm">
+    <button class="rounded-lg bg-[#0E8F7E] text-white px-4 py-2 text-sm font-semibold hover:bg-[#0b7a6b]">Log Intervention</button>
+   </form>
+
+   <div class="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+    {% if interventions %}
+     {% for iv in interventions %}
+     <div class="rounded-lg border p-3 text-sm space-y-1.5" data-iv-card="{{ iv.id }}">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+       <div>
+        <a href="/student/{{ iv.student_id|urlencode }}" class="font-semibold text-[#2F6FDE] underline">{{ iv.student_id }}</a>
+        <span class="text-xs muted ml-1.5">{{ iv.category }}</span>
+        {% set iv_roi = roi.enriched_map.get(iv.id) %}
+        {% if iv.risk_at_start is not none %}
+         <span class="text-xs ml-1.5 px-1.5 py-0.5 rounded badge-soft">
+          Start: {{ iv.risk_at_start }}%
+          {% if iv_roi %} &rarr; Now: {{ iv_roi.current_risk }}% (<b class="{{ 'text-emerald-600' if iv_roi.delta < 0 else 'text-red-600' }}">{{ '+' if iv_roi.delta > 0 else '' }}{{ iv_roi.delta }}%</b>){% endif %}
+         </span>
+        {% endif %}
+       </div>
+       <form action="/interventions/{{ iv.id }}/delete" method="post">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <button class="text-xs text-red-600 underline">Remove</button>
+       </form>
+      </div>
+      <p class="font-semibold">{{ iv.action_plan }}</p>
+      <div class="flex flex-wrap items-center gap-2 pt-1">
+       <select data-iv-status="{{ iv.id }}" class="border rounded px-2 py-1 text-xs">
+        {% for st in ['Planned','In Progress','Completed'] %}
+        <option value="{{ st }}" {{ 'selected' if iv.status == st else '' }}>{{ st }}</option>
+        {% endfor %}
+       </select>
+       <input data-iv-notes="{{ iv.id }}" value="{{ iv.notes }}" placeholder="Update notes" class="flex-1 border rounded px-2 py-1 text-xs">
+       <button type="button" onclick="saveIntervention({{ iv.id }})" class="rounded bg-slate-800 text-white px-2.5 py-1 text-xs font-semibold">Save</button>
+       <span id="iv-msg-{{ iv.id }}" class="text-xs text-emerald-600 font-semibold hidden">Saved &check;</span>
+      </div>
+     </div>
+     {% endfor %}
+    {% else %}
+     <p class="text-sm muted">No interventions logged yet. Add one above or from a student's profile page.</p>
+    {% endif %}
+   </div>
+  </section>
+ </div>
+
+ <!-- Class Risk Insights -->
+ <section class="card rounded-xl p-5">
+  <h2 class="text-lg font-semibold mb-3">Class Health &amp; Correlation Insights</h2>
+  <div class="grid gap-6 lg:grid-cols-2">
+   <div>
+    <h3 class="text-sm font-semibold mb-2">Feature Correlation with Fail Risk</h3>
+    <div class="space-y-2">
+     {% for c in insights.correlations %}
+     <div class="flex items-center justify-between text-sm border-b py-1">
+      <span>{{ c.feature }}</span>
+      <span class="font-semibold {{ 'text-red-600' if c.corr > 0 else 'text-emerald-600' }}">r = {{ c.corr }}</span>
+     </div>
+     {% endfor %}
+    </div>
+   </div>
+   <div>
+    <h3 class="text-sm font-semibold mb-2">High-Risk Concentration by Batch</h3>
+    <div class="overflow-x-auto">
+     <table class="w-full text-left text-sm">
+      <thead><tr class="border-b muted"><th class="py-1.5">Batch</th><th>Total</th><th>High Risk</th><th>Share of All High Risk</th></tr></thead>
+      <tbody>
+       {% for s in insights.high_risk_share %}
+       <tr class="border-b"><td class="py-1.5 font-semibold">{{ s.batch }}</td><td>{{ s.total }}</td><td>{{ s.high_risk_count }} ({{ s.high_risk_pct }}%)</td><td>{{ s.share_of_all_high }}%</td></tr>
+       {% endfor %}
+      </tbody>
+     </table>
+    </div>
+   </div>
+  </div>
+ </section>
+</div>
+
+<!-- TAB 4: COHORTS & MODEL STUDIO -->
+<div id="tab-studio" class="tab-panel hidden space-y-6">
+ <div class="grid gap-6 lg:grid-cols-2">
+  <!-- Cohort Snapshots -->
+  <section class="card rounded-xl p-5 space-y-4">
+   <h2 class="text-lg font-semibold">Cohort Snapshots (Longitudinal Terms)</h2>
+   <form action="/upload" method="post" enctype="multipart/form-data" class="space-y-2.5 border-b pb-4">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <p class="text-xs muted">Score a new term CSV/Excel using the current trained model ({{ features|join(', ') }}).</p>
+    <div class="grid sm:grid-cols-2 gap-2">
+     <input name="snapshot_name" placeholder="Snapshot name (e.g. Term 2)" class="border rounded-lg px-3 py-2 text-sm">
+     <input type="file" name="file" accept=".csv,.xlsx,.xls" required class="border rounded-lg px-2 py-1.5 text-sm">
+    </div>
+    <button class="rounded-lg bg-[#12263A] text-white px-4 py-2 text-sm font-semibold">Score &amp; Save Snapshot</button>
+   </form>
+
+   <div class="space-y-2">
+    {% for s in snapshots %}
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm {{ 'border-[#0E8F7E]' if s.is_active else '' }}">
+     <div>
+      <span class="font-semibold">{{ s.name }}</span>
+      {% if s.is_active %}<span class="ml-1.5 text-xs px-2 py-0.5 rounded-full bg-[#0E8F7E] text-white">Active</span>{% endif %}
+      {% if not s.compatible %}<span class="ml-1.5 text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Different schema</span>{% endif %}
+      <p class="text-xs muted">{{ s.row_count }} students · {{ s.created_at }}</p>
+     </div>
+     <div class="flex gap-2">
+      {% if not s.is_active %}
+      <form action="/snapshots/activate" method="post">
+       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+       <input type="hidden" name="snapshot_id" value="{{ s.id }}">
+       <button {{ 'disabled title="Incompatible columns with active model"' if not s.compatible else '' }} class="rounded border px-2.5 py-1 text-xs font-semibold disabled:opacity-40">Activate</button>
+      </form>
+      {% endif %}
+      {% if snapshots|length > 1 %}
+      <form action="/snapshots/delete" method="post"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="snapshot_id" value="{{ s.id }}"><button class="rounded border border-red-200 text-red-700 px-2.5 py-1 text-xs font-semibold">Delete</button></form>
+      {% endif %}
+     </div>
+    </div>
+    {% endfor %}
+   </div>
+  </section>
+
+  <!-- In-App Retraining & Settings -->
+  <section class="card rounded-xl p-5 space-y-5">
+   <div>
+    <h2 class="text-lg font-semibold">In-App Model Retraining</h2>
+    <p class="text-xs muted mt-1">Upload any student dataset (even with different columns) to automatically detect features, re-cluster, benchmark models, and update SHAP.</p>
+    <form action="/retrain" method="post" enctype="multipart/form-data" class="space-y-2.5 mt-3 border-b pb-4">
+     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+     <div class="grid sm:grid-cols-3 gap-2">
+      <input name="snapshot_name" placeholder="Cohort name" class="border rounded-lg px-3 py-2 text-sm">
+      <select name="k_choice" class="border rounded-lg px-3 py-2 text-sm">
+       <option value="auto">Batches: Auto (Silhouette)</option>
+       <option value="3">3 Batches</option><option value="4">4 Batches</option><option value="5">5 Batches</option><option value="6">6 Batches</option>
+      </select>
+      <input type="file" name="file" accept=".csv,.xlsx,.xls" required class="border rounded-lg px-2 py-1.5 text-sm">
+     </div>
+     <button class="rounded-lg bg-[#0E8F7E] text-white px-4 py-2 text-sm font-semibold">Retrain Pipeline</button>
+    </form>
+   </div>
+
+   <div>
+    <h2 class="text-lg font-semibold">Risk Thresholds &amp; Batch Labels</h2>
+    <form action="/settings" method="post" class="space-y-3 mt-2">
+     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+     <div class="grid grid-cols-2 gap-3 text-sm">
+      <label>Low risk max (%)<input name="low_max" type="number" min="5" max="85" step="1" value="{{ thresholds.low_max|int }}" class="mt-1 w-full border rounded-lg px-3 py-1.5"></label>
+      <label>Medium risk max (%)<input name="med_max" type="number" min="15" max="95" step="1" value="{{ thresholds.med_max|int }}" class="mt-1 w-full border rounded-lg px-3 py-1.5"></label>
+     </div>
+     <div class="grid sm:grid-cols-2 gap-2 text-sm">
+      {% for rn in raw_order %}
+      <label class="text-xs muted">Rename "{{ rn }}"
+       <input name="alias_{{ rn }}" value="{{ aliases.get(rn, rn) }}" class="mt-1 w-full border rounded-lg px-2.5 py-1.5 text-sm">
+      </label>
+      {% endfor %}
+     </div>
+     <button class="rounded-lg bg-[#12263A] text-white px-4 py-2 text-sm font-semibold">Apply &amp; Re-score Cohorts</button>
+    </form>
+   </div>
+  </section>
+ </div>
+
+ <!-- Model Comparison -->
+ <section class="card rounded-xl p-5">
+  <h2 class="text-lg font-semibold">5-Fold Cross-Validation Model Comparison</h2>
+  <p class="text-xs muted mt-1">Models compared across Accuracy, At-Risk F1, Recall, ROC-AUC, and Brier calibration (lower is better). Selected winner: <b>{{ best }}</b>.</p>
+  <div class="grid gap-6 lg:grid-cols-2 mt-4">
+   <div class="h-72"><canvas id="cmp"></canvas></div>
+   <div class="overflow-x-auto">
+    <table class="w-full text-left text-sm">
+     <thead><tr class="border-b muted"><th class="py-2 pr-3">Model</th><th class="pr-3">Accuracy</th><th class="pr-3">F1</th><th class="pr-3">Recall</th><th class="pr-3">ROC-AUC</th><th>Brier</th></tr></thead>
+     <tbody>
+      {% for c in compare %}
+      <tr class="border-b {{ 'font-semibold bg-emerald-500/15' if c.model == best else '' }}">
+       <td class="py-2 pr-3">{{ c.model }}</td><td class="pr-3">{{ c.acc }}%</td><td class="pr-3">{{ c.f1 }}%</td><td class="pr-3">{{ c.rec }}%</td><td class="pr-3">{{ c.auc }}%</td><td>{{ c.brier }}</td>
+      </tr>
+      {% endfor %}
+     </tbody>
+    </table>
+   </div>
+  </div>
+ </section>
+</div>
+
+</main>
+
+<script>
+const S={{ students|tojson }}, BT={{ batches|tojson }}, IM={{ importance|tojson }}, ORDER={{ order|tojson }},
+      SHOWF={{ show|tojson }}, FIELDS={{ fields|tojson }}, CMP={{ compare|tojson }}, BEST={{ best|tojson }},
+      HAS_DRIFT={{ 'true' if drift else 'false' }}, INITIAL_TAB={{ initial_tab|tojson }};
+const CSRF=document.querySelector('meta[name="csrf-token"]').content;
+const PAL=['#0E8F7E','#2F6FDE','#7BA428','#D98E04','#E4572E','#C0392B'];
+const col=n=>PAL[Math.round(Math.max(ORDER.indexOf(n),0)*(PAL.length-1)/Math.max(ORDER.length-1,1))];
+const RISK={Low:'#0E8F7E',Medium:'#D98E04',High:'#C0392B'};
+const label=f=>String(f).replace(/_/g,' ');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// Charts tracking for dark-mode updates
+const ALL_CHARTS=[];
+function applyChartTheme(){
+ const dark=document.documentElement.classList.contains('dark');
+ const tc=dark?'#cbd5e1':'#334155', gc=dark?'rgba(148,163,184,0.18)':'rgba(15,23,42,0.08)';
+ Chart.defaults.color=tc;
+ Chart.defaults.borderColor=gc;
+ ALL_CHARTS.forEach(c=>{
+  if(!c||!c.options||!c.options.scales)return;
+  Object.values(c.options.scales).forEach(ax=>{
+   if(ax.ticks)ax.ticks.color=tc;
+   if(ax.title)ax.title.color=tc;
+   if(ax.grid)ax.grid.color=gc;
+  });
+  c.update();
+ });
+}
+
+const themeBtn=document.getElementById('themeBtn');
+if(localStorage.getItem('edupredict-theme')==='dark'){document.documentElement.classList.add('dark');themeBtn.textContent='Light mode';}
+themeBtn.onclick=()=>{
+ const dark=document.documentElement.classList.toggle('dark');
+ localStorage.setItem('edupredict-theme',dark?'dark':'light');
+ themeBtn.textContent=dark?'Light mode':'Dark mode';
+ applyChartTheme();
+};
+
+// Persistent Tabs
+function switchTab(name){
+ if(!document.getElementById('tab-'+name))name='overview';
+ document.querySelectorAll('.tab-panel').forEach(p=>p.classList.add('hidden'));
+ document.getElementById('tab-'+name).classList.remove('hidden');
+ document.querySelectorAll('.tab-btn').forEach(b=>{
+  const active=b.dataset.tab===name;
+  b.className='tab-btn rounded-lg px-4 py-2 text-sm font-semibold '+(active?'bg-[#12263A] text-white':'card');
+ });
+ if(window.location.hash!=='#'+name)history.replaceState(null,'','#'+name);
+}
+document.querySelectorAll('.tab-btn').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
+const hashTab=window.location.hash.replace('#','');
+switchTab(new URLSearchParams(window.location.search).get('tab')||hashTab||INITIAL_TAB);
+
+// Clickable Batch cards (filter roster)
+const flt=document.getElementById('flt'), rflt=document.getElementById('rflt'), q=document.getElementById('q'), psEl=document.getElementById('pageSize');
+document.getElementById('cards').innerHTML=BT.map(b=>`
+ <button type="button" onclick="toggleBatchFilter('${esc(b.name)}')" class="text-left card rounded-xl p-4 border-l-8 hover:opacity-90 transition">
+  <h3 class="font-semibold">${esc(b.name)}</h3>
+  <p class="num text-3xl font-bold mt-1">${esc(b.count)}</p>
+  <p class="text-xs muted mt-2">${Object.entries(b.stats).map(([f,v])=>esc(label(f))+' '+esc(v)).join(' · ')}<br>Avg risk <b>${esc(b.risk)}%</b></p>
+ </button>`).join('');
+function toggleBatchFilter(bname){
+ flt.value=(flt.value===bname)?'':bname;
+ curPage=1;draw();
+}
+
+// Charts
+ALL_CHARTS.push(new Chart(document.getElementById('scatter'),{type:'scatter',
+ data:{datasets:ORDER.map(n=>({label:n,backgroundColor:col(n)+'bb',pointRadius:4,
+  data:S.filter(s=>s.batch===n).map(s=>({x:s.pc1,y:s.pc2}))}))},
+ options:{maintainAspectRatio:false,scales:{x:{title:{display:true,text:'Overall performance pattern'}},y:{title:{display:true,text:'Secondary pattern'}}}}}));
+
+ALL_CHARTS.push(new Chart(document.getElementById('imp'),{type:'bar',
+ data:{labels:IM.map(i=>label(i.feature)),datasets:[{data:IM.map(i=>i.value),backgroundColor:'#0E8F7E'}]},
+ options:{indexAxis:'y',maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{title:{display:true,text:'Importance %'}}}}}));
+
+ALL_CHARTS.push(new Chart(document.getElementById('cmp'),{type:'bar',
+ data:{labels:CMP.map(c=>c.model+(c.model===BEST?' ★':'')),
+  datasets:[['Accuracy','acc','#12263A'],['F1 (at risk)','f1','#0E8F7E'],['Recall (at risk)','rec','#D98E04'],['ROC-AUC','auc','#2F6FDE']]
+   .map(([l,k,c])=>({label:l,data:CMP.map(m=>m[k]),backgroundColor:c}))},
+ options:{maintainAspectRatio:false,scales:{y:{min:0,max:100,title:{display:true,text:'Score % (5-fold CV)'}}}}}));
+applyChartTheme();
+
+// What-If & Recovery Simulator with debounced live auto-update & feature locks
+document.getElementById('fields').innerHTML=FIELDS.map(f=>`
+ <div class="border rounded-lg p-2.5 text-sm">
+  <div class="flex justify-between items-center mb-1">
+   <label for="f_${esc(f.key)}" class="font-semibold text-xs">${esc(f.label)}</label>
+   <label class="flex items-center gap-1 text-[11px] muted cursor-pointer" title="Lock feature during counterfactual recovery">
+    <input id="lock_${esc(f.key)}" type="checkbox" class="accent-[#12263A]"> Lock
+   </label>
+  </div>
+  <input id="s_${esc(f.key)}" type="range" min="${f.min}" max="${f.max}" step="${f.step}" value="${f.median}" class="w-full accent-[#0E8F7E]">
+  <input id="f_${esc(f.key)}" type="number" step="any" value="${f.median}" class="mt-1 w-full border rounded px-2 py-1 text-sm">
+ </div>`).join('');
+
+let debounceTimer=null;
+function scheduleLiveAnalyze(){
+ if(!document.getElementById('liveAuto').checked)return;
+ clearTimeout(debounceTimer);
+ debounceTimer=setTimeout(analyze,220);
+}
+FIELDS.forEach(f=>{
+ const rng=document.getElementById('s_'+f.key), num=document.getElementById('f_'+f.key), lk=document.getElementById('lock_'+f.key);
+ rng.oninput=()=>{num.value=rng.value;scheduleLiveAnalyze();};
+ num.oninput=()=>{rng.value=num.value;scheduleLiveAnalyze();};
+ lk.onchange=()=>scheduleLiveAnalyze();
+});
+
+let whyChart=null, lastRecovery=null, allStrategies=[], activeStratIdx=0;
+function renderStrategy(idx){
+ activeStratIdx=idx;
+ const st=allStrategies[idx];
+ if(!st)return;
+ lastRecovery=st;
+ document.querySelectorAll('.strat-btn').forEach((b,i)=>{
+  b.className='strat-btn rounded-lg px-2.5 py-1 text-xs font-semibold '+(i===idx?'bg-[#0E8F7E] text-white':'rec-step');
+ });
+ if(st.already_safe){
+  document.getElementById('recoverySummary').textContent=`Already at or below target risk (${st.target_risk}%). No adjustments needed.`;
+  document.getElementById('recoverySteps').innerHTML='';
+  document.getElementById('applyRecoveryBtn').classList.add('hidden');
+ }else{
+  document.getElementById('applyRecoveryBtn').classList.remove('hidden');
+  document.getElementById('recoverySummary').innerHTML=
+   `<b>${esc(st.subtitle||'')}</b> — `+
+   (st.achieved?`Reaches safe zone: `:`Best achievable reduction: `)+
+   `<b>${esc(st.start_risk)}% &rarr; ${esc(st.end_risk)}%</b> (${esc(st.end_batch)})`;
+  document.getElementById('recoverySteps').innerHTML=st.steps.map(step=>`
+   <div class="rounded-lg rec-step px-3 py-2 text-xs">
+    <div class="font-semibold">${esc(step.label)}</div>
+    <div>${esc(step.from)} &rarr; <b>${esc(step.to)}</b> <span class="text-emerald-600 font-semibold">(${esc(step.delta)})</span></div>
+   </div>`).join('');
+ }
+}
+
+async function analyze(){
+ const locked=FIELDS.filter(f=>document.getElementById('lock_'+f.key).checked).map(f=>f.key);
+ const body={target_risk:parseFloat(document.getElementById('targetRisk').value)||30, locked};
+ FIELDS.forEach(f=>body[f.key]=parseFloat(document.getElementById('f_'+f.key).value));
+ const res=await fetch('/predict',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':CSRF},body:JSON.stringify(body)});
+ const r=await res.json();
+ if(!res.ok){document.getElementById('result').innerHTML=`<p class="text-red-600 text-sm">${esc(r.error||'Prediction error')}</p>`;return;}
+
+ const unc=r.uncertainty||{};
+ const votesHtml=(unc.votes||[]).map(v=>`<span class="text-[11px] px-2 py-0.5 rounded badge-soft">${esc(v.model)}: <b>${esc(v.risk_pct)}%</b></span>`).join(' ');
+ const revBadge=unc.needs_review?`<span class="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">Borderline / Review (spread ${esc(unc.model_spread)}%)</span>`:`<span class="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">High Model Agreement</span>`;
+
+ document.getElementById('result').innerHTML=`
+  <div class="flex flex-wrap gap-6 items-center justify-between">
+   <div class="flex flex-wrap gap-6 items-center">
+    <div><span class="text-xs muted block">Predicted Batch</span><b class="text-xl" style="color:${col(r.batch)}">${esc(r.batch)}</b></div>
+    <div><span class="text-xs muted block">Fail Risk</span><b class="text-xl" style="color:${RISK[r.level]}">${esc(r.risk)}% (${esc(r.level)})</b></div>
+   </div>
+   <div>${revBadge}</div>
+  </div>
+  <div class="flex flex-wrap gap-1.5 mt-2">${votesHtml}</div>
+  <ul class="list-disc ml-5 mt-2 text-sm space-y-0.5">${r.tips.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>`;
+
+ const rbox=document.getElementById('recoveryBox');
+ allStrategies=(r.strategies&&r.strategies.length)?r.strategies:(r.recovery?[r.recovery]:[]);
+ if(allStrategies.length){
+  rbox.classList.remove('hidden');
+  document.getElementById('strategyTabs').innerHTML=allStrategies.map((st,i)=>
+   `<button type="button" onclick="renderStrategy(${i})" class="strat-btn rounded-lg px-2.5 py-1 text-xs font-semibold">${esc(st.title||'Path '+(i+1))}</button>`
+  ).join('');
+  renderStrategy(0);
+ }
+
+ const box=document.getElementById('whybox');
+ if(!r.why||!r.why.length){box.classList.add('hidden');return;}
+ box.classList.remove('hidden');
+ if(whyChart){whyChart.destroy();}
+ whyChart=new Chart(document.getElementById('why'),{type:'bar',
+  data:{labels:r.why.map(w=>label(w.feature)+' = '+w.value),
+   datasets:[{data:r.why.map(w=>w.impact),backgroundColor:r.why.map(w=>w.impact>0?'#C0392B':'#0E8F7E')}]},
+  options:{indexAxis:'y',maintainAspectRatio:false,plugins:{legend:{display:false}},
+   scales:{x:{title:{display:true,text:'% of influence'}}}}});
+ ALL_CHARTS.push(whyChart);applyChartTheme();
+ const up=r.why.filter(w=>w.impact>0).slice(0,2).map(w=>label(w.feature));
+ document.getElementById('whytxt').textContent=up.length?`Primary risk drivers: ${up.join(' and ')}.`:'No factor is pushing this student towards failure.';
+}
+
+// Class-Wide Policy Simulator
+document.getElementById('runPolicyBtn').onclick=async()=>{
+ const payload={
+  filter_batch:document.getElementById('polBatch').value,
+  filter_feature:document.getElementById('polCondFeat').value,
+  filter_op:document.getElementById('polCondOp').value,
+  filter_val:document.getElementById('polCondVal').value,
+  feature:document.getElementById('polFeat').value,
+  delta:parseFloat(document.getElementById('polDelta').value)
+ };
+ const res=await fetch('/policy-simulate',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':CSRF},body:JSON.stringify(payload)});
+ const p=await res.json();
+ const box=document.getElementById('policyResult');
+ box.classList.remove('hidden');
+ if(!res.ok){box.innerHTML=`<p class="text-sm text-red-600">${esc(p.error||'Simulation error')}</p>`;return;}
+ const diffHigh=p.after.high_count-p.before.high_count;
+ const diffAvg=(p.after.avg_risk-p.before.avg_risk).toFixed(1);
+ box.innerHTML=`
+  <div class="grid sm:grid-cols-4 gap-3 text-sm">
+   <div class="rounded-lg border p-3"><span class="text-xs muted block">Students Affected</span><b class="num text-xl">${esc(p.affected_count)} / ${esc(p.total_students)}</b></div>
+   <div class="rounded-lg border p-3"><span class="text-xs muted block">High-Risk Headcount</span><b class="num text-xl">${esc(p.before.high_count)} &rarr; ${esc(p.after.high_count)}</b> <span class="text-xs font-semibold ${diffHigh<=0?'text-emerald-600':'text-red-600'}">(${diffHigh>0?'+':''}${diffHigh})</span></div>
+   <div class="rounded-lg border p-3"><span class="text-xs muted block">Class Avg Fail Risk</span><b class="num text-xl">${esc(p.before.avg_risk)}% &rarr; ${esc(p.after.avg_risk)}%</b> <span class="text-xs font-semibold ${diffAvg<=0?'text-emerald-600':'text-red-600'}">(${diffAvg>0?'+':''}${diffAvg}%)</span></div>
+   <div class="rounded-lg border p-3"><span class="text-xs muted block">Rescued &amp; Upgraded</span><b class="num text-xl text-emerald-600">${esc(p.rescued_from_high)} saved · ${esc(p.upgraded_batches)} batch &uarr;</b></div>
+  </div>
+  ${p.top_movers.length?`<div><h3 class="text-xs font-semibold uppercase tracking-wider muted mb-2">Top Improved Students</h3>
+   <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-2">${p.top_movers.map(m=>`
+    <a href="/student/${encodeURIComponent(m.student_id)}" class="rounded-lg border p-2.5 text-xs hover:border-[#0E8F7E]">
+     <div class="font-semibold text-[#2F6FDE] underline">${esc(m.student_id)}</div>
+     <div>Risk: ${esc(m.before_risk)}% &rarr; <b>${esc(m.after_risk)}%</b> <span class="text-emerald-600">(${esc(m.delta)}%)</span></div>
+     <div class="muted">${esc(m.before_batch)} &rarr; ${esc(m.after_batch)}</div>
+    </a>`).join('')}</div></div>`:'<p class="text-xs muted">No significant risk changes for this filter/delta combination.</p>'}`;
+};
+document.getElementById('go').onclick=analyze;
+document.getElementById('applyRecoveryBtn').onclick=()=>{
+ if(!lastRecovery||!lastRecovery.simulated)return;
+ FIELDS.forEach(f=>{
+  const v=lastRecovery.simulated[f.key];
+  if(v!==undefined){document.getElementById('f_'+f.key).value=v;document.getElementById('s_'+f.key).value=v;}
+ });
+ analyze();
+};
+
+function whyRow(i){
+ const s=SHOWN[i];
+ FIELDS.forEach(f=>{
+  document.getElementById('f_'+f.key).value=s[f.key];
+  document.getElementById('s_'+f.key).value=s[f.key];
+ });
+ switchTab('simulator');
+ analyze();
+}
+
+// Async intervention saving
+async function saveIntervention(id){
+ const status=document.querySelector(`[data-iv-status="${id}"]`).value;
+ const notes=document.querySelector(`[data-iv-notes="${id}"]`).value;
+ const res=await fetch(`/interventions/${id}/update`,{
+  method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':CSRF},
+  body:JSON.stringify({status,notes})
+ });
+ if(res.ok){
+  const el=document.getElementById(`iv-msg-${id}`);
+  el.classList.remove('hidden');
+  setTimeout(()=>el.classList.add('hidden'),1800);
+ }
+}
+
+// Sortable & Paginated Student Table
+ORDER.forEach(n=>{const o=document.createElement('option');o.textContent=n;o.value=n;flt.appendChild(o);});
+let sortCol='risk_pct', sortAsc=false, curPage=1;
+
+function sortBy(colName){
+ if(sortCol===colName){sortAsc=!sortAsc;}else{sortCol=colName;sortAsc=(colName==='_id'||colName==='batch');}
+ curPage=1;draw();
+}
+
+function renderHead(){
+ const arrow=c=>sortCol===c?(sortAsc?' &uarr;':' &darr;'):'';
+ document.getElementById('head').innerHTML=
+  `<tr class="border-b muted">`+
+  `<th class="py-2 pr-3 sortable" onclick="sortBy('_id')">Student${arrow('_id')}</th>`+
+  `<th class="pr-3 sortable" onclick="sortBy('batch')">Batch${arrow('batch')}</th>`+
+  SHOWF.map(f=>`<th class="pr-3 sortable" onclick="sortBy('${esc(f)}')">${esc(label(f))}${arrow(f)}</th>`).join('')+
+  `<th class="pr-3 sortable" onclick="sortBy('risk_pct')">Risk${arrow('risk_pct')}</th>`+
+  (HAS_DRIFT?`<th class="pr-3 sortable" onclick="sortBy('risk_delta')">Trend${arrow('risk_delta')}</th>`:'')+
+  `<th>Action</th></tr>`;
+}
+
+const sid=s=>s._id;
+function draw(){
+ renderHead();
+ const t=q.value.toLowerCase();
+ let L=S.filter(s=>(!flt.value||s.batch===flt.value)&&(!rflt.value||(rflt.value==='__REVIEW__'?s.needs_review:s.risk_level===rflt.value))&&String(sid(s)).toLowerCase().includes(t));
+ L.sort((a,b)=>{
+  let va=a[sortCol], vb=b[sortCol];
+  if(va===null||va===undefined)return 1;
+  if(vb===null||vb===undefined)return -1;
+  const cmp=(typeof va==='number'&&typeof vb==='number')?(va-vb):String(va).localeCompare(String(vb),undefined,{numeric:true});
+  return sortAsc?cmp:-cmp;
+ });
+ const perPage=parseInt(psEl.value,10)||25;
+ const totalPages=Math.max(1,Math.ceil(L.length/perPage));
+ if(curPage>totalPages)curPage=totalPages;
+ const start=(curPage-1)*perPage;
+ window.SHOWN=L.slice(start,start+perPage);
+
+ document.getElementById('rows').innerHTML=SHOWN.map((s,i)=>{
+  let trendHtml='';
+  if(HAS_DRIFT){
+   const d=s.risk_delta;
+   const tc=s.trend==='Improved'?'text-emerald-600':(s.trend==='Declined'?'text-red-600':'muted');
+   trendHtml=`<td class="pr-3 text-xs font-semibold ${tc}">${esc(s.trend||'')}${d!==null&&d!==undefined?` (${d>0?'+':''}${esc(d)}%)`:''}</td>`;
+  }
+  return `<tr class="border-b">
+   <td class="py-2 pr-3"><a class="font-semibold text-[#2F6FDE] underline" href="/student/${encodeURIComponent(sid(s))}">${esc(sid(s))}</a></td>
+   <td class="pr-3"><span style="color:${col(s.batch)}" class="font-semibold">${esc(s.batch)}</span></td>
+   ${SHOWF.map(f=>`<td class="pr-3">${esc(s[f])}</td>`).join('')}
+   <td class="pr-3"><b style="color:${RISK[s.risk_level]}">${esc(s.risk_pct)}%</b>${s.needs_review?` <span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold" title="Borderline or model disagreement (${esc(s.model_spread)}%)">Review</span>`:''}</td>
+   ${trendHtml}
+   <td><button type="button" class="font-semibold text-[#2F6FDE] underline" onclick="whyRow(${i})">Simulate</button></td>
+  </tr>`;
+ }).join('');
+
+ const end=Math.min(start+SHOWN.length,L.length);
+ document.getElementById('more').textContent=L.length?`Showing ${start+1}–${end} of ${L.length} students`:'0 matching students';
+ document.getElementById('pageInfo').textContent=`Page ${curPage} / ${totalPages}`;
+ document.getElementById('prevPage').disabled=curPage<=1;
+ document.getElementById('nextPage').disabled=curPage>=totalPages;
+}
+document.getElementById('prevPage').onclick=()=>{if(curPage>1){curPage--;draw();}};
+document.getElementById('nextPage').onclick=()=>{curPage++;draw();};
+flt.onchange=rflt.onchange=psEl.onchange=q.oninput=()=>{curPage=1;draw();};
+draw();
+</script>
+</body>
+</html>

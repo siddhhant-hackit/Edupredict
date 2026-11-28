@@ -1,0 +1,10 @@
+flask
+flask-login
+pandas
+numpy
+scikit-learn
+joblib
+openpyxl
+xgboost
+shap
+waitress
